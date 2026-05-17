@@ -1,0 +1,206 @@
+:root {
+  --primary: #165DFF;
+  --primary-light: #4080FF;
+  --primary-dark: #0E42C2;
+  --success: #34D399;
+  --success-light: #6EE7B7;
+  --success-dark: #10B981;
+  --danger: #EF4444;
+  --danger-light: #F87171;
+  --danger-dark: #DC2626;
+  --warning: #FBBF24;
+  --warning-light: #FCD34D;
+  --warning-dark: #D97706;
+  --info: #60A5FA;
+  --info-light: #93C5FD;
+  --info-dark: #2563EB;
+  --background: #F9FAFB;
+  --foreground: #111827;
+  --card: #FFFFFF;
+  --card-foreground: #111827;
+  --border: #E5E7EB;
+  --input: #F3F4F6;
+  --ring: #165DFF;
+  --radius: 12px;
+}
+
+.dark {
+  --background: #111827;
+  --foreground: #F9FAFB;
+  --card: #1F2937;
+  --card-foreground: #F9FAFB;
+  --border: #374151;
+  --input: #374151;
+  --ring: #4080FF;
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 响应式设计媒体查询 */
+@media (max-width: 640px) {
+  .container {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+  
+  .max-w-4xl,
+  .max-w-2xl,
+  .max-w-md {
+    max-width: 100%;
+  }
+  
+  .grid-cols-10 {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  
+  .text-3xl {
+    font-size: 1.75rem;
+  }
+  
+  .p-8 {
+    padding: 1.5rem;
+  }
+  
+  .p-6 {
+    padding: 1.25rem;
+  }
+  
+  .p-5 {
+    padding: 1.125rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .text-3xl {
+    font-size: 1.5rem;
+  }
+  
+  .p-8 {
+    padding: 1.25rem;
+  }
+  
+  .p-6 {
+    padding: 1rem;
+  }
+  
+  .p-5 {
+    padding: 1rem;
+  }
+  
+  .space-y-5 {
+    gap: 1rem;
+  }
+  
+  .gap-3 {
+    gap: 0.75rem;
+  }
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--background);
+  color: var(--foreground);
+  line-height: 1.5;
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+.animate-slide-up {
+  animation: slideUp 0.3s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.card-hover {
+  transition: all 0.2s ease-in-out;
+}
+
+.card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+}
+
+.btn-primary {
+  transition: all 0.2s ease-in-out;
+}
+
+.btn-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 6px -1px rgba(22, 93, 255, 0.3);
+}
+
+.btn-secondary {
+  transition: all 0.2s ease-in-out;
+}
+
+.btn-secondary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+}
+
+.input-focus {
+  transition: all 0.2s ease-in-out;
+}
+
+.input-focus:focus {
+  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.1);
+}
+
+.progress-bar {
+  transition: width 0.5s ease-in-out;
+}
+
+.option-btn {
+  transition: all 0.2s ease-in-out;
+}
+
+.option-btn:hover {
+  border-color: var(--primary-light);
+  background-color: rgba(22, 93, 255, 0.05);
+}
+
+.tab-btn {
+  transition: all 0.2s ease-in-out;
+}
+
+.tab-btn:hover {
+  transform: translateY(-1px);
+}
+
+.quick-nav-btn {
+  transition: all 0.2s ease-in-out;
+}
+
+.quick-nav-btn:hover {
+  transform: scale(1.05);
+}

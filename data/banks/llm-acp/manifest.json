@@ -1,0 +1,17 @@
+{
+  "examId": "llm-acp",
+  "name": "大模型 ACP",
+  "title": "刷题助手",
+  "subtitle": "大模型 ACP 认证备考",
+  "version": "2026.05",
+  "sections": [
+    {
+      "id": "special",
+      "name": "专项训练"
+    },
+    {
+      "id": "mock",
+      "name": "模拟题"
+    }
+  ]
+}
