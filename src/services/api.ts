@@ -49,9 +49,13 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      setAuthToken(null);
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
+      // Don't redirect on login/register — let the calling code handle the error
+      const isAuthRequest = error.config?.url?.includes('/api/auth/');
+      if (!isAuthRequest) {
+        setAuthToken(null);
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
       }
     }
     return Promise.reject(error);
@@ -179,5 +183,33 @@ export const wrongApi = {
 export const historyApi = {
   async getAll(): Promise<History[]> {
     return unwrap<History[]>(await apiClient.get('/api/history'));
+  }
+};
+
+export interface AdminUser {
+  id: string;
+  phone: string;
+  nickname: string;
+  role: string;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const adminApi = {
+  async listUsers(): Promise<AdminUser[]> {
+    return unwrap<AdminUser[]>(await apiClient.get('/api/admin/users'));
+  },
+
+  async createUser(phone: string, password: string, nickname?: string): Promise<{ phone: string; created: boolean }> {
+    return unwrap(await apiClient.post('/api/admin/users', { phone, password, nickname }));
+  },
+
+  async toggleUser(phone: string): Promise<{ phone: string; active: boolean }> {
+    return unwrap(await apiClient.post('/api/admin/users/toggle', { phone }));
+  },
+
+  async resetPassword(phone: string, password: string): Promise<{ phone: string }> {
+    return unwrap(await apiClient.post('/api/admin/users/reset-password', { phone, password }));
   }
 };

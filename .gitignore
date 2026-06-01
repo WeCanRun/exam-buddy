@@ -21,3 +21,11 @@ Thumbs.db
 # Vite
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Database (user data)
+data/acpbuddy.db
+data/acpbuddy.db-shm
+data/acpbuddy.db-wal
+
+# Understand Anything
+.understand-anything/

@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import LoginPage from './pages/LoginPage';
 import MainPage from './pages/MainPage';
 import QuizPage from './pages/QuizPage';
+import ResultPage from './pages/ResultPage';
 import { getAuthToken } from './services/api';
 
 // 深色模式上下文
@@ -84,6 +85,10 @@ function App() {
           <Route
             path="/quiz/:paperName"
             element={isAuthenticated ? <QuizPage /> : <Navigate to="/login" />}
+          />
+          <Route
+            path="/result/:paperName"
+            element={isAuthenticated ? <ResultPage /> : <Navigate to="/login" />}
           />
           <Route
             path="*"

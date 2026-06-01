@@ -1,9 +1,18 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { progressApi, questionsApi } from '../services/api';
 import type { Progress, Question } from '../types';
 
 const DEFAULT_EXAM_ID = 'llm-acp';
+const AUTO_NEXT_DELAY = 520;
+
+function displayPaperName(paperId: string) {
+  return paperId.startsWith('专项训练_') ? paperId.replace('专项训练_', '') : paperId;
+}
+
+function sortAnswers(items: string[]) {
+  return [...items].map(String).sort();
+}
 
 const QuizPage: React.FC = () => {
   const { paperName: paperId = '' } = useParams<{ paperName: string }>();
@@ -15,9 +24,12 @@ const QuizPage: React.FC = () => {
   const [submitted, setSubmitted] = useState<{
     correct: boolean;
     answer: string[];
+    selected: string[];
     answerText?: string;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -26,18 +38,17 @@ const QuizPage: React.FC = () => {
     async function loadQuestions() {
       setLoading(true);
       setError('');
-
       try {
         const [paperQuestions, progress] = await Promise.all([
           questionsApi.getByPaper(DEFAULT_EXAM_ID, paperId),
           progressApi.get(DEFAULT_EXAM_ID, paperId)
         ]);
         const sortedQuestions = [...paperQuestions].sort((a, b) => Number(a.id) - Number(b.id));
-        const firstUnanswered = sortedQuestions.findIndex(question => !progress[question.id]);
+        const firstUnanswered = sortedQuestions.findIndex((question) => !progress[question.id]);
 
         setQuestions(sortedQuestions);
         setProgressMap(progress);
-        setCurrentIndex(firstUnanswered > 0 ? firstUnanswered : 0);
+        setCurrentIndex(firstUnanswered >= 0 ? firstUnanswered : 0);
       } catch (loadError) {
         setError(loadError instanceof Error ? loadError.message : '加载题目失败');
       } finally {
@@ -45,7 +56,7 @@ const QuizPage: React.FC = () => {
       }
     }
 
-    loadQuestions();
+    void loadQuestions();
   }, [paperId]);
 
   useEffect(() => {
@@ -56,234 +67,225 @@ const QuizPage: React.FC = () => {
     setSelectedOptions(saved?.selected || []);
     setSubmitted(saved ? {
       correct: saved.correct,
+      selected: saved.selected,
       answer: currentQuestion.answer,
       answerText: currentQuestion.answerText
     } : null);
+    setError('');
   }, [currentIndex, progressMap, questions]);
 
-  const handleOptionSelect = (option: string) => {
-    if (submitted) return;
+  const currentQuestion = questions[currentIndex];
+  const stats = useMemo(() => {
+    const values = Object.values(progressMap);
+    const answered = values.length;
+    const correct = values.filter((item) => item.correct).length;
+    const wrong = answered - correct;
+    const unanswered = Math.max(questions.length - answered, 0);
+    return { answered, correct, wrong, unanswered };
+  }, [progressMap, questions.length]);
+  const progressPercent = questions.length ? Math.round((stats.answered / questions.length) * 100) : 0;
+  const selectedLabel = useMemo(() => sortAnswers(selectedOptions).join(', '), [selectedOptions]);
 
-    const currentQuestion = questions[currentIndex];
-    if (currentQuestion.type === 'single') {
-      setSelectedOptions([option]);
-      return;
-    }
+  async function submitAnswer(selected: string[]) {
+    if (!currentQuestion || saving || submitted) return;
 
-    setSelectedOptions(prev => (
-      prev.includes(option)
-        ? prev.filter(item => item !== option)
-        : [...prev, option]
-    ));
-  };
-
-  const handleNext = async () => {
-    const currentQuestion = questions[currentIndex];
-    if (!currentQuestion) return;
-
-    if (!submitted && selectedOptions.length === 0) {
+    const cleanSelected = sortAnswers(selected);
+    if (cleanSelected.length === 0) {
       setError('请先选择答案');
       return;
     }
 
-    if (!submitted) {
-      try {
-        const result = await progressApi.answer(DEFAULT_EXAM_ID, paperId, currentQuestion.id, selectedOptions);
-        setSubmitted({
+    setSaving(true);
+    setError('');
+    try {
+      const result = await progressApi.answer(DEFAULT_EXAM_ID, paperId, currentQuestion.id, cleanSelected);
+      const nextSubmitted = {
+        correct: result.correct,
+        answer: result.answer,
+        selected: result.selected,
+        answerText: result.answerText
+      };
+
+      setSelectedOptions(result.selected);
+      setSubmitted(nextSubmitted);
+      setProgressMap((prev) => ({
+        ...prev,
+        [currentQuestion.id]: {
+          questionId: currentQuestion.id,
+          selected: result.selected,
           correct: result.correct,
-          answer: result.answer,
-          answerText: result.answerText
-        });
-        setProgressMap(prev => ({
-          ...prev,
-          [currentQuestion.id]: {
-            questionId: currentQuestion.id,
-            selected: result.selected,
-            correct: result.correct,
-            answered: true,
-            answeredAt: Math.floor(Date.now() / 1000)
-          }
-        }));
-        progressApi.save(paperId, currentQuestion.id, selectedOptions, result.correct);
-        setError('');
-        if (result.correct && currentIndex < questions.length - 1) {
-          setTimeout(() => setCurrentIndex(prev => prev + 1), 600);
+          answered: true,
+          answeredAt: Math.floor(Date.now() / 1000)
         }
-      } catch (saveError) {
-        setError(saveError instanceof Error ? saveError.message : '保存进度失败');
+      }));
+      await progressApi.save(paperId, currentQuestion.id, result.selected, result.correct);
+
+      if (result.correct && currentIndex < questions.length - 1) {
+        window.setTimeout(() => setCurrentIndex((prev) => prev + 1), AUTO_NEXT_DELAY);
       }
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : '保存进度失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleOptionSelect(option: string) {
+    if (submitted || saving || !currentQuestion) return;
+
+    if (currentQuestion.type === 'single') {
+      setSelectedOptions([option]);
+      void submitAnswer([option]);
+      return;
+    }
+
+    setSelectedOptions((prev) => (
+      prev.includes(option)
+        ? prev.filter((item) => item !== option)
+        : [...prev, option]
+    ));
+  }
+
+  async function handleNext() {
+    if (!currentQuestion) return;
+
+    if (!submitted) {
+      await submitAnswer(selectedOptions);
       return;
     }
 
     if (currentIndex < questions.length - 1) {
-      setCurrentIndex(prev => prev + 1);
+      setCurrentIndex((prev) => prev + 1);
       return;
     }
 
-    await progressApi.finishPaper(DEFAULT_EXAM_ID, paperId);
-    navigate('/');
-  };
+    await handleFinish();
+  }
 
-  const handlePrevious = () => {
-    setCurrentIndex(prev => Math.max(prev - 1, 0));
-  };
+  async function handleFinish() {
+    if (!paperId || finishing) return;
+
+    setFinishing(true);
+    setError('');
+    try {
+      let history = null;
+      if (questions.length > 0) {
+        history = await progressApi.finishPaper(DEFAULT_EXAM_ID, paperId);
+      }
+      navigate(`/result/${encodeURIComponent(paperId)}`, {
+        state: { history, questions, progressMap }
+      });
+    } catch (finishError) {
+      setError(finishError instanceof Error ? finishError.message : '完成刷题失败，请稍后重试');
+      setFinishing(false);
+    }
+  }
+
+  function handlePrevious() {
+    if (saving) return;
+    setCurrentIndex((prev) => Math.max(prev - 1, 0));
+  }
 
   if (loading) {
-    return <div className="flex items-center justify-center min-h-screen">加载中...</div>;
+    return <div className="app-shell"><div className="loading-card">加载中...</div></div>;
   }
 
-  if (!paperId || questions.length === 0) {
-    return <div className="flex items-center justify-center min-h-screen">{error || '题目加载失败'}</div>;
+  if (!paperId || !currentQuestion) {
+    return <div className="app-shell"><div className="loading-card">{error || '题目加载失败'}</div></div>;
   }
-
-  const currentQuestion = questions[currentIndex];
-  const pageProgress = ((currentIndex + 1) / questions.length) * 100;
-  const answeredCount = Object.keys(progressMap).length;
 
   return (
-    <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-50 bg-card shadow-sm">
-        <div className="max-w-2xl mx-auto px-4 py-3.5">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => navigate('/')}
-              className="w-8 h-8 rounded-full bg-input flex items-center justify-center tab-btn text-gray-500 hover:text-foreground"
-              aria-label="返回首页"
-            >
-              ←
+    <div className="app-shell quiz-shell">
+      <div className="quiz-wrap">
+        <header className="quiz-summary">
+          <div className="quiz-summary-top">
+            <button type="button" className="quiz-back" onClick={() => navigate('/')}>← 返回</button>
+            <h1>{displayPaperName(paperId)}</h1>
+            <button type="button" className="quiz-finish" onClick={() => void handleFinish()} disabled={finishing}>
+              {finishing ? '完成中...' : '完成'}
             </button>
-            <div className="flex-1">
-              <h2 className="text-sm font-semibold text-foreground">{paperId}</h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                {currentIndex + 1} / {questions.length} · 已答 {answeredCount}
-              </p>
-            </div>
           </div>
+
+          <div className="quiz-progress" aria-label={`当前进度 ${progressPercent}%`}>
+            <span style={{ width: `${progressPercent}%` }} />
+          </div>
+
+          <div className="quiz-summary-bottom">
+            <span>已答 {stats.answered}/{questions.length}</span>
+            <strong>{progressPercent}%</strong>
+          </div>
+          <div className="quiz-counts">
+            <span className="correct-mark">✓ {stats.correct}</span>
+            <span className="wrong-mark">× {stats.wrong}</span>
+            <span>○ {stats.unanswered}</span>
+          </div>
+        </header>
+
+        <div className="quiz-nav-actions">
+          <button type="button" disabled={currentIndex === 0 || saving} onClick={handlePrevious}>← 上一题</button>
+          <button type="button" disabled={saving} onClick={() => void handleNext()}>
+            {submitted ? (currentIndex === questions.length - 1 ? '完成刷题' : '下一题 →') : currentQuestion.type === 'multiple' ? '确认答案' : '下一题 →'}
+          </button>
         </div>
-      </header>
 
-      <div className="h-1.5 bg-input">
-        <div className="h-full bg-primary progress-bar" style={{ width: `${pageProgress}%` }} />
-      </div>
-
-      <div className="max-w-2xl mx-auto px-4 py-6 pb-24">
-        <div className="bg-card rounded-xl p-6 shadow-sm border border-border animate-slide-up">
+        <main className="question-card">
           {error && <div className="error-message">{error}</div>}
 
-          <div className="flex items-center justify-between mb-4">
-            <span className={`text-xs px-3 py-1.5 rounded-full ${
-              currentQuestion.type === 'single'
-                ? 'bg-primary/20 text-primary'
-                : 'bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400'
-            }`}>
-              {currentQuestion.type === 'single' ? '单选题' : '多选题'}
-            </span>
-            <span className="text-xs text-gray-500 dark:text-gray-400">
-              {currentIndex + 1}/{questions.length}
-            </span>
+          <div className="question-meta">
+            <span>{currentQuestion.type === 'single' ? '单选题' : '多选题'}</span>
+            <b>{currentIndex + 1} / {questions.length}</b>
           </div>
 
-          <p className="text-sm text-foreground leading-relaxed mb-6">
-            {currentQuestion.question}
-          </p>
+          <h2>{currentQuestion.question}</h2>
 
-          <div className="space-y-3">
+          <div className="option-list">
             {currentQuestion.options.map((option) => {
               const isSelected = selectedOptions.includes(option.key);
-              const isAnswer = Boolean(submitted?.answer.includes(option.key));
-              const isWrongSelected = Boolean(submitted && isSelected && !isAnswer);
-
-              const optionClass = submitted && isAnswer
-                ? 'border-success bg-success/10'
-                : isWrongSelected
-                  ? 'border-danger bg-danger/10'
-                  : isSelected
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border';
-
-              const keyClass = submitted && isAnswer
-                ? 'bg-success text-white'
-                : isWrongSelected
-                  ? 'bg-danger text-white'
-                  : isSelected
-                    ? 'bg-primary text-white'
-                    : 'bg-input text-gray-500 dark:text-gray-400';
+              const isAnswer = submitted?.answer.includes(option.key);
+              const isWrongSelected = submitted && isSelected && !isAnswer;
 
               return (
                 <button
                   key={option.key}
+                  type="button"
                   onClick={() => handleOptionSelect(option.key)}
-                  className={`w-full flex items-center gap-4 p-4 rounded-xl border-2 text-left option-btn ${optionClass}`}
+                  className={`choice-row ${isSelected ? 'selected' : ''} ${isAnswer ? 'correct' : ''} ${isWrongSelected ? 'wrong' : ''}`}
+                  disabled={saving}
                 >
-                  <span className={`w-8 h-8 flex items-center justify-center rounded-full text-sm font-semibold ${keyClass}`}>
-                    {option.key}
-                  </span>
-                  <span className="text-sm text-foreground">{option.text}</span>
+                  <span>{option.key}</span>
+                  <p>{option.text}</p>
                 </button>
               );
             })}
           </div>
 
           {submitted && (
-            <div className={`answer-result ${submitted.correct ? 'correct' : 'wrong'}`}>
-              <div className="answer-result-title">
-                <span>{submitted.correct ? '回答正确' : '回答错误'}</span>
-                <span>正确答案：{submitted.answer.join(', ')}</span>
-              </div>
-              {submitted.answerText && <p>{submitted.answerText}</p>}
+            <div className="answer-feedback">
+              {!submitted.correct && <div className="answer-strip wrong">× 你的答案: {selectedLabel || '未作答'}</div>}
+              <div className="answer-strip correct">✓ 正确答案: {submitted.answer.join(', ')}</div>
+              {submitted.answerText && <div className="analysis-box">📖 {submitted.answerText}</div>}
             </div>
           )}
-        </div>
+        </main>
 
-        <div className="mt-6">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-3">快速跳转</p>
-          <div className="grid grid-cols-10 gap-2">
+        <section className="jump-panel">
+          <h2>快速跳转</h2>
+          <div className="jump-grid" aria-label="题目快速跳转">
             {questions.map((question, index) => {
               const saved = progressMap[question.id];
-              const navClass = index === currentIndex
-                ? 'bg-primary text-white'
-                : saved
-                  ? saved.correct
-                    ? 'bg-success text-white'
-                    : 'bg-danger text-white'
-                  : 'bg-input text-gray-500 dark:text-gray-400';
-
               return (
                 <button
                   key={question.id}
+                  type="button"
                   onClick={() => setCurrentIndex(index)}
-                  className={`h-8 text-xs rounded-lg quick-nav-btn flex items-center justify-center ${navClass}`}
+                  className={`${index === currentIndex ? 'active' : ''} ${saved?.correct ? 'done-correct' : ''} ${saved && !saved.correct ? 'done-wrong' : ''}`}
                 >
                   {index + 1}
                 </button>
               );
             })}
           </div>
-        </div>
-      </div>
-
-      <div className="fixed bottom-0 left-0 right-0 bg-card border-t border-border p-4 shadow-lg">
-        <div className="max-w-2xl mx-auto flex gap-3">
-          <button
-            onClick={handlePrevious}
-            disabled={currentIndex === 0}
-            className="flex-1 py-3 bg-input text-foreground rounded-xl font-medium disabled:opacity-40 disabled:cursor-not-allowed btn-secondary text-sm"
-          >
-            ← 上一题
-          </button>
-          <button
-            onClick={handleNext}
-            className="flex-1 py-3 bg-primary text-white rounded-xl font-medium btn-primary text-sm"
-          >
-            {!submitted ? '提交答案' : currentIndex === questions.length - 1 ? '完成刷题' : '下一题 →'}
-          </button>
-          <button
-            onClick={() => navigate('/')}
-            className="px-4 py-3 bg-blue-500 text-white rounded-xl font-medium hover:bg-blue-600 text-sm"
-          >
-            完成答题
-          </button>
-        </div>
+        </section>
       </div>
     </div>
   );

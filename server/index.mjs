@@ -87,9 +87,49 @@ db.exec(`
 ensureColumn('users', 'password_hash', 'TEXT')
 ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'user'")
 ensureColumn('users', 'updated_at', 'INTEGER NOT NULL DEFAULT 0')
+ensureColumn('users', 'nickname', 'TEXT')
 ensureColumn('sessions', 'terminated_at', 'INTEGER')
+ensureColumn('history', 'exam_id', "TEXT NOT NULL DEFAULT 'llm-acp'")
+ensureColumn('history', 'paper_id', 'TEXT')
+ensureColumn('history', 'score', 'INTEGER NOT NULL DEFAULT 0')
+ensureColumn('history', 'detail_json', 'TEXT')
+
+// Migrate: backfill paper_id from paper_name for old records
+try {
+  db.exec("UPDATE history SET paper_id = paper_name WHERE (paper_id IS NULL OR paper_id = '') AND paper_name IS NOT NULL")
+} catch { /* paper_name may not exist either */ }
 
 const bankCache = loadBanks()
+
+// Seed default admin user
+const DEFAULT_ADMIN_PHONE = '18620028827'
+function seedAdmin() {
+  const existing = db.prepare('SELECT * FROM users WHERE phone = ?').get(DEFAULT_ADMIN_PHONE)
+  if (existing) {
+    if (existing.role !== 'admin') {
+      db.prepare('UPDATE users SET role = ? WHERE phone = ?').run('admin', DEFAULT_ADMIN_PHONE)
+      console.log('Updated admin role for:', DEFAULT_ADMIN_PHONE)
+    }
+    if (!existing.nickname) {
+      db.prepare('UPDATE users SET nickname = ? WHERE phone = ?').run('管理员', DEFAULT_ADMIN_PHONE)
+    }
+    return
+  }
+  const createdAt = now()
+  const user = {
+    id: createId('user'),
+    phone: DEFAULT_ADMIN_PHONE,
+    passwordHash: hashPassword('admin123'),
+    role: 'admin',
+    nickname: '管理员'
+  }
+  db.prepare(`
+    INSERT INTO users (id, phone, password, password_hash, role, nickname, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(user.id, user.phone, user.passwordHash, user.passwordHash, user.role, user.nickname, createdAt, createdAt)
+  console.log('Seeded admin user:', DEFAULT_ADMIN_PHONE)
+}
+seedAdmin()
 
 function ensureColumn(tableName, columnName, definition) {
   const columns = db.prepare(`PRAGMA table_info(${tableName})`).all()
@@ -261,6 +301,7 @@ function publicUser(user) {
   return {
     id: user.id,
     phone: user.phone,
+    nickname: user.nickname || '',
     role: user.role,
     createdAt: user.created_at
   }
@@ -313,6 +354,10 @@ function sendNoContent(res) {
   res.end()
 }
 
+function isAdminUser(user) {
+  return user && user.role === 'admin'
+}
+
 function parseBearer(req) {
   const header = req.headers.authorization || ''
   const match = header.match(/^Bearer\s+(.+)$/i)
@@ -329,7 +374,7 @@ function requireAuth(req) {
 
   const tokenHash = hashToken(token)
   const row = db.prepare(`
-    SELECT sessions.*, users.phone, users.role, users.created_at AS user_created_at
+    SELECT sessions.*, users.phone, users.nickname, users.role, users.created_at AS user_created_at
     FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ?
@@ -345,8 +390,6 @@ function requireAuth(req) {
 
   if (row.terminated_at) {
     throw httpError(401, '您的账号已在其他设备上登录，已被强制下线')
-  }) {
-    throw httpError(401, '登录状态已失效')
   }
 
   db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(now(), row.id)
@@ -357,6 +400,7 @@ function requireAuth(req) {
     user: {
       id: row.user_id,
       phone: row.phone,
+      nickname: row.nickname || '',
       role: row.role,
       created_at: row.user_created_at
     }
@@ -436,6 +480,15 @@ async function handleApi(req, res, url) {
   const segments = url.pathname.split('/').filter(Boolean)
 
   if (method === 'POST' && url.pathname === '/api/auth/register') {
+    // Only admins can register new users (or first user when no users exist)
+    const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt
+    if (userCount > 0) {
+      const auth = requireAuth(req)
+      if (!isAdminUser(auth.user)) {
+        throw httpError(403, '仅管理员可创建用户')
+      }
+    }
+
     const body = await readJson(req)
     const phone = normalizePhone(body.phone)
     const password = String(body.password || '')
@@ -618,10 +671,26 @@ async function handleApi(req, res, url) {
     const scoredAt = now()
     const history = { id: createId('history'), examId, paperId, total, correct, wrong, unanswered, score, scoredAt }
 
+    // Capture per-question answer details before clearing
+    const answerRows = db.prepare(`
+      SELECT question_id, selected_json, correct FROM answers
+      WHERE user_id = ? AND exam_id = ? AND paper_id = ?
+    `).all(auth.user.id, examId, paperId)
+    const detail = Object.fromEntries(answerRows.map((r) => [
+      r.question_id,
+      { selected: JSON.parse(r.selected_json), correct: Boolean(r.correct) }
+    ]))
+
     db.prepare(`
-      INSERT INTO history (id, user_id, exam_id, paper_id, total, correct, wrong, unanswered, score, scored_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(history.id, auth.user.id, examId, paperId, total, correct, wrong, unanswered, score, scoredAt)
+      INSERT INTO history (id, user_id, paper_name, exam_id, paper_id, total, correct, wrong, unanswered, score, scored_at, detail_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(history.id, auth.user.id, paperId, examId, paperId, total, correct, wrong, unanswered, score, scoredAt, JSON.stringify(detail))
+
+    // Clear answers to reset paper to not_started
+    db.prepare(`
+      DELETE FROM answers
+      WHERE user_id = ? AND exam_id = ? AND paper_id = ?
+    `).run(auth.user.id, examId, paperId)
 
     sendOk(res, history)
     return
@@ -670,6 +739,10 @@ async function handleApi(req, res, url) {
     const bank = getBank('llm-acp')
     sendOk(res, rows.map((row) => {
       const paper = bank.papers.find((p) => p.id === row.paper_id)
+      let detail = null
+      if (row.detail_json) {
+        try { detail = JSON.parse(row.detail_json) } catch { /* ignore parse errors */ }
+      }
       return {
         id: row.id,
         examId: row.exam_id,
@@ -680,9 +753,79 @@ async function handleApi(req, res, url) {
         wrong: row.wrong,
         unanswered: row.unanswered,
         score: row.score,
-        scoredAt: row.scored_at
+        scoredAt: row.scored_at,
+        detail
       }
     }))
+    return
+  }
+
+  // ── Admin: list users ──
+  if (method === 'GET' && url.pathname === '/api/admin/users') {
+    if (!isAdminUser(auth.user)) throw httpError(403, '仅管理员可访问')
+    const users = db.prepare('SELECT id, phone, nickname, role, created_at, updated_at FROM users ORDER BY created_at DESC').all()
+    sendOk(res, users.map((u) => ({
+      id: u.id, phone: u.phone, nickname: u.nickname || '', role: u.role,
+      active: u.role !== 'disabled',
+      createdAt: u.created_at, updatedAt: u.updated_at
+    })))
+    return
+  }
+
+  // ── Admin: create user ──
+  if (method === 'POST' && url.pathname === '/api/admin/users') {
+    if (!isAdminUser(auth.user)) throw httpError(403, '仅管理员可创建用户')
+    const body = await readJson(req)
+    const phone = normalizePhone(body.phone)
+    const password = String(body.password || '123456')
+    const nickname = String(body.nickname || '')
+    assertPhone(phone)
+    assertPassword(password)
+    const createdAt = now()
+    try {
+      db.prepare('INSERT INTO users (id, phone, password, password_hash, role, nickname, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(createId('user'), phone, hashPassword(password), hashPassword(password), 'user', nickname, createdAt, createdAt)
+      sendOk(res, { phone, created: true })
+    } catch (err) {
+      if (String(err.message || '').includes('UNIQUE')) throw httpError(409, '该手机号已存在')
+      throw err
+    }
+    return
+  }
+
+  // ── Admin: reset user password ──
+  if (method === 'POST' && url.pathname === '/api/admin/users/reset-password') {
+    if (!isAdminUser(auth.user)) throw httpError(403, '仅管理员可操作')
+    const body = await readJson(req)
+    const phone = normalizePhone(body.phone)
+    const password = String(body.password || '')
+    assertPhone(phone)
+    assertPassword(password)
+    const target = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone)
+    if (!target) throw httpError(404, '用户不存在')
+    const pwHash = hashPassword(password)
+    db.prepare('UPDATE users SET password = ?, password_hash = ?, updated_at = ? WHERE phone = ?')
+      .run(pwHash, pwHash, now(), phone)
+    // Terminate all sessions to force re-login
+    db.prepare('UPDATE sessions SET terminated_at = ? WHERE user_id = ?').run(now(), target.id)
+    sendOk(res, { phone, reset: true })
+    return
+  }
+
+  // ── Admin: toggle user active/disabled ──
+  if (method === 'POST' && url.pathname === '/api/admin/users/toggle') {
+    if (!isAdminUser(auth.user)) throw httpError(403, '仅管理员可操作')
+    const body = await readJson(req)
+    const phone = normalizePhone(body.phone)
+    const target = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone)
+    if (!target) throw httpError(404, '用户不存在')
+    if (target.phone === DEFAULT_ADMIN_PHONE) throw httpError(400, '不能停用默认管理员')
+    const newRole = target.role === 'disabled' ? 'user' : 'disabled'
+    db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE phone = ?').run(newRole, now(), phone)
+    if (newRole === 'disabled') {
+      db.prepare('UPDATE sessions SET terminated_at = ? WHERE user_id = ?').run(now(), target.id)
+    }
+    sendOk(res, { phone, active: newRole !== 'disabled' })
     return
   }
 

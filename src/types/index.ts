@@ -44,6 +44,7 @@ export interface Paper {
 export interface User {
   id: string;
   phone: string;
+  nickname?: string;
   role?: string;
   createdAt?: number;
 }
@@ -92,6 +93,7 @@ export interface History {
   unanswered: number;
   score: number;
   scoredAt: number;
+  detail?: Record<string, { selected: string[]; correct: boolean }> | null;
 }
 
 export interface ApiResponse<T = unknown> {
